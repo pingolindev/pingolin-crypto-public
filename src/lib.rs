@@ -15,13 +15,14 @@
 // You should have received a copy of the GNU General Public License
 // along with Pingolin Crypto. If not, see <https://www.gnu.org/licenses/>.
 
-//! Pingolin Crypto: zero-knowledge encryption primitives
+//! Pingolin Crypto: Zero-knowledge encryption primitives
 //!
-//! This crate provides all cryptographic operations for the Pingolin ecosystem:
+//! This crate provides the cryptographic primitives Pingolin's Rust code shares:
 //! - Password-based key derivation (Argon2id)
 //! - Symmetric encryption (XChaCha20-Poly1305)
 //! - Asymmetric key exchange (X25519)
 //! - Digital signatures (Ed25519)
+//! - Post-quantum hybrid sealing (X-Wing: ML-KEM-768 + X25519)
 
 pub mod error;
 pub mod kdf;
@@ -31,6 +32,11 @@ pub mod asymmetric;
 pub mod sharing;
 pub mod vault;
 pub mod privacy;
+pub mod pq;
+pub mod pq_wrap;
+pub mod pq_note_share;
+#[cfg(feature = "mldsa")]
+pub mod pq_sig;
 
 #[cfg(feature = "ffi")]
 pub mod ffi;
@@ -49,6 +55,12 @@ pub use asymmetric::{
     sign, verify,
 };
 pub use sharing::{encrypt_for_recipient, decrypt_from_sender};
+pub use pq::{
+    account_kem_key_statement, derive_account_pq_root, derive_account_xwing_secret,
+    generate_xwing_keypair,
+    seal_to_xwing, open_from_xwing,
+    XWingPublicKey, XWingSecretKey,
+};
 pub use privacy::{
     bucket_timestamp, bucket_timestamp_deterministic,
     derive_user_pseudonym, derive_device_pseudonym, derive_pseudonyms,

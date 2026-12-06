@@ -54,7 +54,11 @@ use crate::keys::{Ed25519PublicKey, Ed25519SecretKey, Signature, X25519PublicKey
 /// Returns a (secret_key, public_key) tuple. The secret key must be kept
 /// confidential. The public key can be shared freely.
 pub fn generate_x25519_keypair() -> (X25519SecretKey, X25519PublicKey) {
-    let secret = StaticSecret::random_from_rng(rand::rngs::OsRng);
+    // 32 bytes from the OS RNG, as `StaticSecret::random_from_rng` does; the
+    // buffer is wiped on drop and the secret wipes its own copy.
+    let mut bytes = zeroize::Zeroizing::new([0u8; 32]);
+    rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut *bytes);
+    let secret = StaticSecret::from(*bytes);
     let public = X25519Public::from(&secret);
 
     (
@@ -90,7 +94,11 @@ pub fn x25519_diffie_hellman(
 
 /// Generate an Ed25519 key pair for signing
 pub fn generate_ed25519_keypair() -> (Ed25519SecretKey, Ed25519PublicKey) {
-    let signing_key = SigningKey::generate(&mut rand::rngs::OsRng);
+    // A 32-byte seed from the OS RNG, as `SigningKey::generate` does; the
+    // buffer is wiped on drop and the signing key wipes its own copy.
+    let mut seed = zeroize::Zeroizing::new([0u8; 32]);
+    rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut *seed);
+    let signing_key = SigningKey::from_bytes(&seed);
     let verifying_key = signing_key.verifying_key();
 
     (
