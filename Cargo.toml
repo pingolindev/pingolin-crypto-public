@@ -50,4 +50,6 @@ criterion = "0.5"
 # tests/xwing_vectors.rs reads and pins tests/data/xwing-vectors.json
 serde_json = "1"
 sha2 = "0.11"
+# tests/mlkem_cross_check.rs computes X-Wing's combiner itself (the version x-wing uses)
+sha3 = "0.12"
 

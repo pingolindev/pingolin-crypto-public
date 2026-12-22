@@ -174,6 +174,94 @@ pub fn account_pq_keys_verify(
     hybrid_verify(signing_public_key, mldsa_public_key, &statement, signature)
 }
 
+/// Domain of the statement by which an account makes itself post-quantum only for Track.
+pub const ACCOUNT_PQ_ONLY_TRACK_DOMAIN: &[u8] = b"pingolin.sig.v1.account_pq_only.track\0";
+/// Domain of the statement by which an account makes itself post-quantum only for Note.
+pub const ACCOUNT_PQ_ONLY_NOTE_DOMAIN: &[u8] = b"pingolin.sig.v1.account_pq_only.note\0";
+
+/// The product a post-quantum-only statement speaks for: readiness is counted per product (an
+/// account's Track sessions and its Note sessions), and so is the statement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PqOnlyProduct {
+    Track,
+    Note,
+}
+
+impl PqOnlyProduct {
+    /// The product's name in the statement and on the wire.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Track => "track",
+            Self::Note => "note",
+        }
+    }
+
+    /// The product a wire name stands for; None for any other text.
+    pub fn parse(label: &str) -> Option<Self> {
+        match label {
+            "track" => Some(Self::Track),
+            "note" => Some(Self::Note),
+            _ => None,
+        }
+    }
+
+    /// The domain the product's statement is signed under.
+    pub fn domain(self) -> &'static [u8] {
+        match self {
+            Self::Track => ACCOUNT_PQ_ONLY_TRACK_DOMAIN,
+            Self::Note => ACCOUNT_PQ_ONLY_NOTE_DOMAIN,
+        }
+    }
+}
+
+/// The post-quantum-only statement: the bytes an account signs with its Ed25519
+/// signing key AND its ML-DSA-65 key to say, for one product and
+/// for good:
+///
+/// - keys for this account travel only as X-Wing seals that stand alone, never classically, and
+/// - this account's signatures count only as pairs, each with its ML-DSA half.
+///
+/// The product's domain, the user id, the X25519 sharing key, the X-Wing key and the ML-DSA key:
+/// the fields of [`account_pq_keys_statement`] under another domain. The keys tie it to one
+/// identity: an email reset makes new keys, and the statement does not follow them. There is no
+/// date, no counter and no way to take it back: whoever verified it keeps it.
+pub fn account_pq_only_statement(
+    product: PqOnlyProduct,
+    user_id: &[u8; 16],
+    sharing_public_key: &[u8; 32],
+    kem_public_key: &XWingPublicKey,
+    mldsa_public_key: &MlDsaPublicKey,
+) -> Vec<u8> {
+    let domain = product.domain();
+    let kem = kem_public_key.as_bytes();
+    let mldsa = mldsa_public_key.as_bytes();
+    let mut out = Vec::with_capacity(domain.len() + 16 + 32 + kem.len() + mldsa.len());
+    out.extend_from_slice(domain);
+    out.extend_from_slice(user_id);
+    out.extend_from_slice(sharing_public_key);
+    out.extend_from_slice(kem);
+    out.extend_from_slice(mldsa);
+    out
+}
+
+/// Whether `signature` is the account's post-quantum-only statement for `product`: both halves
+/// verify over [`account_pq_only_statement`], the Ed25519 one under `signing_public_key` and the
+/// ML-DSA one under `mldsa_public_key`. A reader passes the keys it pinned for the account, so the
+/// statement counts only for the identity it already trusts; the server passes the keys it holds.
+#[allow(clippy::too_many_arguments)]
+pub fn account_pq_only_verify(
+    product: PqOnlyProduct,
+    user_id: &[u8; 16],
+    sharing_public_key: &[u8; 32],
+    kem_public_key: &XWingPublicKey,
+    mldsa_public_key: &MlDsaPublicKey,
+    signing_public_key: &Ed25519PublicKey,
+    signature: &HybridSignature,
+) -> bool {
+    let statement = account_pq_only_statement(product, user_id, sharing_public_key, kem_public_key, mldsa_public_key);
+    hybrid_verify(signing_public_key, mldsa_public_key, &statement, signature)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -235,6 +323,65 @@ mod tests {
         let other_statement = account_pq_keys_statement(&user, &sharing, &kem, &other_ml.public_key().unwrap());
         let forged = HybridSignature { ed25519: signature.ed25519, mldsa: other_ml.sign(&other_statement).unwrap() };
         assert!(!account_pq_keys_verify(&user, &sharing, &kem, &other_ml.public_key().unwrap(), &ed_public, &forged));
+    }
+
+    #[test]
+    fn a_post_quantum_only_statement_speaks_for_one_product_and_one_identity() {
+        use crate::pq::generate_xwing_keypair;
+        let (ed_secret, ed_public) = generate_ed25519_keypair();
+        let ml_secret = derive_account_mldsa_secret(&[5u8; 32]);
+        let ml_public = ml_secret.public_key().unwrap();
+        let (_, kem) = generate_xwing_keypair();
+        let (user, sharing) = ([1u8; 16], [2u8; 32]);
+
+        let track = account_pq_only_statement(PqOnlyProduct::Track, &user, &sharing, &kem, &ml_public);
+        let note = account_pq_only_statement(PqOnlyProduct::Note, &user, &sharing, &kem, &ml_public);
+        assert!(track.starts_with(b"pingolin.sig.v1.account_pq_only.track\0"));
+        assert!(note.starts_with(b"pingolin.sig.v1.account_pq_only.note\0"));
+        assert_eq!(track.len(), ACCOUNT_PQ_ONLY_TRACK_DOMAIN.len() + 16 + 32 + 1216 + MLDSA65_PUBLIC_KEY_BYTES);
+        assert_eq!(&track[ACCOUNT_PQ_ONLY_TRACK_DOMAIN.len()..], &note[ACCOUNT_PQ_ONLY_NOTE_DOMAIN.len()..], "the same fields");
+        // No domain here opens another: a signature under one never reads as one under another.
+        let domains = [ACCOUNT_PQ_ONLY_TRACK_DOMAIN, ACCOUNT_PQ_ONLY_NOTE_DOMAIN, ACCOUNT_PQ_KEYS_DOMAIN];
+        for (i, a) in domains.iter().enumerate() {
+            assert_eq!(a.last(), Some(&0), "ends in a zero byte");
+            for (j, b) in domains.iter().enumerate() {
+                assert!(i == j || !a.starts_with(b), "{i} {j}");
+            }
+        }
+        // Not the key statement's bytes under another name: one signature never serves as the other.
+        assert_ne!(track, account_pq_keys_statement(&user, &sharing, &kem, &ml_public));
+
+        let signature = hybrid_sign(&ed_secret, &ml_secret, &track).unwrap();
+        let verify = |product, user: &[u8; 16], sharing: &[u8; 32], kem: &XWingPublicKey, ml: &MlDsaPublicKey, ed: &Ed25519PublicKey, s: &HybridSignature| {
+            account_pq_only_verify(product, user, sharing, kem, ml, ed, s)
+        };
+        assert!(verify(PqOnlyProduct::Track, &user, &sharing, &kem, &ml_public, &ed_public, &signature));
+        assert!(!verify(PqOnlyProduct::Note, &user, &sharing, &kem, &ml_public, &ed_public, &signature), "the other product");
+        assert!(!verify(PqOnlyProduct::Track, &[9u8; 16], &sharing, &kem, &ml_public, &ed_public, &signature), "another account");
+        assert!(!verify(PqOnlyProduct::Track, &user, &[9u8; 32], &kem, &ml_public, &ed_public, &signature), "another identity");
+        let (_, other_kem) = generate_xwing_keypair();
+        assert!(!verify(PqOnlyProduct::Track, &user, &sharing, &other_kem, &ml_public, &ed_public, &signature), "another X-Wing key");
+        let other_ml = MlDsaSecretKey::from_seed([6u8; 32]).public_key().unwrap();
+        assert!(!verify(PqOnlyProduct::Track, &user, &sharing, &kem, &other_ml, &ed_public, &signature), "another ML-DSA key");
+        let (_, other_ed) = generate_ed25519_keypair();
+        assert!(!verify(PqOnlyProduct::Track, &user, &sharing, &kem, &ml_public, &other_ed, &signature), "another signer");
+        // Either half alone is not the statement: the Ed25519 half with an empty or a foreign ML-DSA half.
+        let stripped = HybridSignature { ed25519: signature.ed25519, mldsa: Vec::new() };
+        assert!(!verify(PqOnlyProduct::Track, &user, &sharing, &kem, &ml_public, &ed_public, &stripped));
+        // The key statement's signature is not this statement's.
+        let keys_signature = hybrid_sign(&ed_secret, &ml_secret, &account_pq_keys_statement(&user, &sharing, &kem, &ml_public)).unwrap();
+        assert!(!verify(PqOnlyProduct::Track, &user, &sharing, &kem, &ml_public, &ed_public, &keys_signature));
+    }
+
+    #[test]
+    fn product_names_are_the_two_and_nothing_else() {
+        assert_eq!(PqOnlyProduct::parse("track"), Some(PqOnlyProduct::Track));
+        assert_eq!(PqOnlyProduct::parse("note"), Some(PqOnlyProduct::Note));
+        for other in ["", "Track", "TRACK", "auth", "track ", "note\0"] {
+            assert_eq!(PqOnlyProduct::parse(other), None, "{other:?}");
+        }
+        assert_eq!(PqOnlyProduct::parse(PqOnlyProduct::Track.label()), Some(PqOnlyProduct::Track));
+        assert_eq!(PqOnlyProduct::parse(PqOnlyProduct::Note.label()), Some(PqOnlyProduct::Note));
     }
 
     #[test]
